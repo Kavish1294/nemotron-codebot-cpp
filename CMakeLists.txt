@@ -14,8 +14,26 @@ FetchContent_Declare(json
   URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
   URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-FetchContent_MakeAvailable(json)
+FetchContent_Declare(httplib
+  URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.18.1.tar.gz
+  URL_HASH SHA256=405abd8170f2a446fc8612ac635d0db5947c0d2e156e32603403a4496255ff00
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+set(HTTPLIB_USE_OPENSSL_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_ZLIB_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_BROTLI_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(json httplib)
 
-add_executable(codebot src/main.cpp src/llm.cpp src/tools.cpp)
-target_link_libraries(codebot PRIVATE CURL::libcurl nlohmann_json::nlohmann_json)
+# Shared by the terminal client and the REST API.
+add_library(codebot_core STATIC src/agent.cpp src/llm.cpp src/tools.cpp)
+target_include_directories(codebot_core PUBLIC src)
+target_link_libraries(codebot_core PUBLIC CURL::libcurl nlohmann_json::nlohmann_json)
+target_compile_options(codebot_core PRIVATE -Wall -Wextra)
+
+add_executable(codebot src/main.cpp)
+target_link_libraries(codebot PRIVATE codebot_core)
 target_compile_options(codebot PRIVATE -Wall -Wextra)
+
+find_package(Threads REQUIRED)
+add_executable(codebot-api src/api_main.cpp)
+target_link_libraries(codebot-api PRIVATE codebot_core httplib::httplib Threads::Threads)
+target_compile_options(codebot-api PRIVATE -Wall -Wextra)

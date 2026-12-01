@@ -25,6 +25,3 @@ inline std::string truncate(const std::string& text, size_t limit) {
     if (text.size() <= limit) return text;
     return text.substr(0, limit) + "\n... [truncated " + std::to_string(text.size() - limit) + " chars]";
 }
-
-// Read a line from stdin. Returns false on EOF or Ctrl-C (and clears the interrupt).
-bool read_line(std::string& out);

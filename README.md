@@ -21,15 +21,15 @@ TP=4 ./serve.sh nemotron   # Nemotron on 4x B200/GB200
 TP=2 ./serve.sh gemma      # Gemma on 2x A100/H100
 ```
 
-## Client
+## Terminal client
 
 Needs a C++17 compiler, CMake 3.16+ and libcurl (preinstalled on macOS; on
-Debian/Ubuntu `apt install libcurl4-openssl-dev`). nlohmann/json is downloaded
-by CMake. Runs on macOS and Linux.
+Debian/Ubuntu `apt install libcurl4-openssl-dev`). nlohmann/json and
+cpp-httplib are downloaded by CMake. Runs on macOS and Linux.
 
 ```bash
 cmake -S . -B build
-cmake --build build -j
+cmake --build build -j        # builds ./build/codebot and ./build/codebot-api
 export VLLM_URL=http://<gpu-host>:8000/v1
 ./build/codebot ~/code/myproject     # project folder; defaults to the current directory
 ```
@@ -50,6 +50,47 @@ Old turns are dropped when the conversation passes `CONTEXT_BUDGET` tokens
 `CONTEXT_BUDGET=200000`. Ctrl-C stops the current reply or command.
 
 Chat commands: `/add <path>`, `/save <path>`, `/context`, `/clear`, `/exit`.
+
+## REST API
+
+`codebot-api` serves the same bot over HTTP (built with
+[cpp-httplib](https://github.com/yhirose/cpp-httplib)), for editors, scripts or
+a web UI. It exposes the same endpoints and JSON as the Python version's FastAPI
+server, so clients work with either.
+
+```bash
+export VLLM_URL=http://<gpu-host>:8000/v1
+CODEBOT_API_TOKEN=secret ./build/codebot-api ~/code/myproject   # 127.0.0.1:8080; --host/--port to change
+```
+
+| Method   | Path                          | Body                  | Does |
+|----------|-------------------------------|-----------------------|------|
+| `GET`    | `/health`                     |                       | Server status, model and project folder |
+| `POST`   | `/sessions`                   |                       | Start a conversation; returns `{"id": ...}` |
+| `GET`    | `/sessions/{id}`              |                       | Message history, pending action, context use |
+| `DELETE` | `/sessions/{id}`              |                       | End a conversation |
+| `POST`   | `/sessions/{id}/messages`     | `{"content": "..."}`  | Send a message and run the turn |
+| `POST`   | `/sessions/{id}/approval`     | `{"approve": true}`   | Approve or decline the pending action and continue |
+
+Message and approval calls return one of:
+
+```jsonc
+{"status": "done", "reply": "...", "steps": [/* tools run during this call */]}
+{"status": "needs_approval",
+ "action": {"tool": "edit_file", "arguments": {...},
+            "question": "Apply this change to calc.py?",
+            "preview": "--- a/calc.py\n+++ b/calc.py\n..."},   // diff, or the command
+ "steps": [...]}
+```
+
+Nothing is written or run until you approve it. Errors come back as
+`{"detail": "..."}`: `401` wrong or missing token, `404` unknown session, `409`
+session busy or wrong state (e.g. messaging while an approval is pending), `422`
+bad body, `502` model server unreachable (the turn is rolled back).
+
+**Security:** an approval runs edits and shell commands on the API host. The server
+binds to `127.0.0.1` by default; set `CODEBOT_API_TOKEN` before exposing it with
+`--host 0.0.0.0`, and put it behind a TLS proxy.
 
 ## Contributors
 
