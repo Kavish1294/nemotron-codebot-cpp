@@ -10,6 +10,8 @@
 //   ./build/codebot-api ~/code/myproject                  # serves on 127.0.0.1:8080
 //   ./build/codebot-api ~/code/myproject --host 0.0.0.0 --port 9000
 //   CODEBOT_API_TOKEN=secret ./build/codebot-api ...      # require "Authorization: Bearer secret"
+//
+// The web UI is served at http://127.0.0.1:8080/.
 
 #include <cstdlib>
 #include <filesystem>
@@ -24,6 +26,7 @@
 #include <signal.h>
 
 #include "agent.hpp"
+#include "web_ui.hpp"
 
 namespace fs = std::filesystem;
 
@@ -128,12 +131,18 @@ int main(int argc, char** argv) {
     };
 
     httplib::Server svr;
+    // Everything except the static web UI needs the token; the page asks for it.
     svr.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
+        if (req.path == "/") return httplib::Server::HandlerResponse::Unhandled;
         if (!token.empty() && req.get_header_value("Authorization") != "Bearer " + token) {
             send_error(res, 401, "missing or wrong bearer token");
             return httplib::Server::HandlerResponse::Handled;
         }
         return httplib::Server::HandlerResponse::Unhandled;
+    });
+
+    svr.Get("/", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(WEB_UI_HTML, "text/html; charset=utf-8");
     });
 
     svr.Get("/health", [&](const httplib::Request&, httplib::Response& res) {
@@ -186,7 +195,7 @@ int main(int argc, char** argv) {
     });
 
     std::cout << "Code bot API (" << model << " @ " << base_url << "), project: " << root.string() << "\n"
-              << "Listening on http://" << host << ":" << port << "\n";
+              << "Web UI and API on http://" << host << ":" << port << "/\n";
     if (!svr.listen(host, port)) {
         std::cerr << "Could not listen on " << host << ":" << port << "\n";
         return 1;

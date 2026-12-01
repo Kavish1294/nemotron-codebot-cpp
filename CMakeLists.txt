@@ -34,6 +34,12 @@ target_link_libraries(codebot PRIVATE codebot_core)
 target_compile_options(codebot PRIVATE -Wall -Wextra)
 
 find_package(Threads REQUIRED)
+# Embed the web UI in the API binary so it can run from any directory.
+file(READ ${CMAKE_SOURCE_DIR}/web/index.html WEB_UI_HTML)
+configure_file(src/web_ui.hpp.in ${CMAKE_BINARY_DIR}/generated/web_ui.hpp @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS web/index.html)
+
 add_executable(codebot-api src/api_main.cpp)
+target_include_directories(codebot-api PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(codebot-api PRIVATE codebot_core httplib::httplib Threads::Threads)
 target_compile_options(codebot-api PRIVATE -Wall -Wextra)
