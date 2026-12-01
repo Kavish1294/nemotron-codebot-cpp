@@ -36,6 +36,8 @@ struct ToolError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+std::string run_shell(const std::string& command, const fs::path& root);
+
 json fn(const char* name, const char* description, json properties, json required = json::array()) {
     return {{"type", "function"},
             {"function",
@@ -67,20 +69,9 @@ long opt_int(const json& args, const char* key, long fallback) {
     return args.contains(key) && args[key].is_number() ? args[key].get<long>() : fallback;
 }
 
-bool confirm(const std::string& prompt) {
-    std::cout << prompt << " [y/N] " << std::flush;
-    std::string answer;
-    if (!read_line(answer)) {
-        std::cout << "\n";
-        return false;
-    }
-    std::transform(answer.begin(), answer.end(), answer.begin(), ::tolower);
-    return answer == "y" || answer == "yes";
-}
-
 // Line diff via LCS on the region between the common prefix and suffix,
-// printed as unified-diff hunks with 3 lines of context.
-void print_diff(const std::string& rel, const std::string& old_text, const std::string& new_text) {
+// returned as unified-diff hunks with 3 lines of context.
+std::string make_diff(const std::string& rel, const std::string& old_text, const std::string& new_text) {
     auto a = split_lines(old_text), b = split_lines(new_text);
     size_t pre = 0;
     while (pre < a.size() && pre < b.size() && a[pre] == b[pre]) ++pre;
@@ -116,7 +107,8 @@ void print_diff(const std::string& rel, const std::string& old_text, const std::
     }
     for (size_t i = a.size() - suf; i < a.size(); ++i) ops.push_back({' ', a[i]});
 
-    std::cout << BOLD << "--- a/" << rel << RESET << "\n" << BOLD << "+++ b/" << rel << RESET << "\n";
+    std::ostringstream out;
+    out << "--- a/" << rel << "\n+++ b/" << rel << "\n";
     // Line numbers where each op sits in the old and new file.
     std::vector<size_t> old_no(ops.size()), new_no(ops.size());
     for (size_t k = 0, o = 1, nw = 1; k < ops.size(); ++k) {
@@ -142,14 +134,12 @@ void print_diff(const std::string& rel, const std::string& old_text, const std::
             if (ops[x].kind != '+') ++old_count;
             if (ops[x].kind != '-') ++new_count;
         }
-        std::cout << "@@ -" << old_no[start] << "," << old_count << " +" << new_no[start] << "," << new_count
+        out << "@@ -" << old_no[start] << "," << old_count << " +" << new_no[start] << "," << new_count
                   << " @@\n";
-        for (size_t x = start; x < stop; ++x) {
-            const char* color = ops[x].kind == '+' ? GREEN : ops[x].kind == '-' ? RED : "";
-            std::cout << color << ops[x].kind << ops[x].text << (*color ? RESET : "") << "\n";
-        }
+        for (size_t x = start; x < stop; ++x) out << ops[x].kind << ops[x].text << "\n";
         k = stop;
     }
+    return out.str();
 }
 
 }  // namespace
@@ -200,18 +190,34 @@ std::string Toolbox::rel(const fs::path& p) const {
     return p.lexically_relative(root_).string();
 }
 
-std::string Toolbox::run(const std::string& name, const std::string& raw_args) {
+json Pending::to_json() const {
+    return {{"tool", tool}, {"arguments", arguments}, {"question", question}, {"preview", preview}};
+}
+
+ToolOutcome Toolbox::prepare(const std::string& name, const std::string& raw_args) {
     json args = json::parse(raw_args.empty() ? "{}" : raw_args, nullptr, false);
-    if (args.is_discarded() || !args.is_object()) return "Error: arguments were not a valid JSON object";
+    if (args.is_discarded() || !args.is_object()) return std::string("Error: arguments were not a valid JSON object");
     try {
         std::string out;
         if (name == "list_files") out = list_files(args);
         else if (name == "read_file") out = read_file(args);
         else if (name == "search") out = search(args);
-        else if (name == "edit_file") out = edit_file(args);
-        else if (name == "write_file") out = write_file(args);
-        else if (name == "run_command") out = run_command(args);
-        else return "Error: unknown tool " + name;
+        else if (name == "edit_file" || name == "write_file" || name == "run_command") {
+            Pending p = name == "edit_file" ? edit_file(args) : name == "write_file" ? write_file(args) : run_command(args);
+            p.tool = name;
+            p.arguments = args;
+            // Errors while applying become a result string, like errors anywhere else.
+            p.apply = [apply = std::move(p.apply)]() -> std::string {
+                try {
+                    return truncate(apply(), MAX_OUTPUT_CHARS);
+                } catch (const Interrupted&) {
+                    throw;
+                } catch (const std::exception& e) {
+                    return std::string("Error: ") + e.what();
+                }
+            };
+            return p;
+        } else return "Error: unknown tool " + name;
         return truncate(out, MAX_OUTPUT_CHARS);
     } catch (const json::exception& e) {
         return "Error: bad arguments for " + name + ": " + e.what();
@@ -301,7 +307,7 @@ std::string Toolbox::search(const json& args) {
     return out.empty() ? "(no matches)" : out;
 }
 
-std::string Toolbox::edit_file(const json& args) {
+Pending Toolbox::edit_file(const json& args) {
     std::string path = args.at("path");
     std::string old_str = args.at("old_str"), new_str = args.at("new_str");
     if (old_str.empty()) throw ToolError("old_str must not be empty");
@@ -316,33 +322,42 @@ std::string Toolbox::edit_file(const json& args) {
                         "; it must appear exactly once");
     std::string updated = text;
     updated.replace(first, old_str.size(), new_str);
-    return apply(p, text, updated);
+    return change(p, text, updated);
 }
 
-std::string Toolbox::write_file(const json& args) {
+Pending Toolbox::write_file(const json& args) {
     fs::path p = resolve(args.at("path").get<std::string>());
     std::string content = args.at("content");
     std::string old_text = fs::exists(p) ? read_text(p) : "";
-    return apply(p, old_text, content);
+    return change(p, old_text, content);
 }
 
-std::string Toolbox::apply(const fs::path& p, const std::string& old_text, const std::string& new_text) {
+Pending Toolbox::change(const fs::path& p, const std::string& old_text, const std::string& new_text) {
     std::string r = rel(p);
-    std::cout << "\nProposed change to " << r << ":\n";
-    print_diff(r, old_text, new_text);
-    if (!confirm("Apply this change to " + r + "?"))
-        return "The user declined this change. Ask them what they want instead.";
-    fs::create_directories(p.parent_path());
-    std::ofstream out(p, std::ios::binary | std::ios::trunc);
-    if (!(out << new_text)) throw ToolError("failed to write " + r);
-    return "Wrote " + r + ".";
+    Pending pending;
+    pending.question = "Apply this change to " + r + "?";
+    pending.preview = make_diff(r, old_text, new_text);
+    pending.apply = [p, r, new_text]() -> std::string {
+        fs::create_directories(p.parent_path());
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        if (!(out << new_text)) throw ToolError("failed to write " + r);
+        return "Wrote " + r + ".";
+    };
+    return pending;
 }
 
-std::string Toolbox::run_command(const json& args) {
+Pending Toolbox::run_command(const json& args) {
     std::string command = args.at("command");
-    std::cout << "\nThe model wants to run in " << root_.string() << ":\n  $ " << command << "\n";
-    if (!confirm("Run it?")) return "The user declined to run this command.";
+    Pending pending;
+    pending.question = "Run this command in " + root_.string() + "?";
+    pending.preview = command;
+    pending.apply = [command, root = root_]() { return run_shell(command, root); };
+    return pending;
+}
 
+namespace {
+
+std::string run_shell(const std::string& command, const fs::path& root) {
     int out_pipe[2], err_pipe[2];
     if (pipe(out_pipe) != 0 || pipe(err_pipe) != 0) throw ToolError("pipe failed");
     pid_t pid = fork();
@@ -354,7 +369,7 @@ std::string Toolbox::run_command(const json& args) {
         int devnull = open("/dev/null", O_RDONLY);
         dup2(devnull, STDIN_FILENO);
         close(out_pipe[0]), close(out_pipe[1]), close(err_pipe[0]), close(err_pipe[1]);
-        if (chdir(root_.c_str()) != 0) _exit(127);
+        if (chdir(root.c_str()) != 0) _exit(127);
         execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
         _exit(127);
     }
@@ -399,7 +414,8 @@ std::string Toolbox::run_command(const json& args) {
     if (interrupted) throw Interrupted();
     if (timed_out) return "Command timed out after " + std::to_string(COMMAND_TIMEOUT) + "s.";
     std::string combined = out + (err.empty() ? "" : "\n[stderr]\n" + err);
-    std::cout << truncate(combined, 2000) << "\n";
     int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     return "exit code " + std::to_string(code) + "\n" + combined;
 }
+
+}  // namespace

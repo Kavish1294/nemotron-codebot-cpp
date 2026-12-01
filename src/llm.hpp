@@ -22,6 +22,9 @@ public:
     // ID of the first model the server reports at /models.
     std::string first_model();
 
+    // One assistant message, no streaming.
+    Reply complete(const std::string& model, const json& messages, const json& tools);
+
     // Stream one assistant message to stdout (reasoning dimmed) and return it.
     Reply stream_chat(const std::string& model, const json& messages, const json& tools);
 

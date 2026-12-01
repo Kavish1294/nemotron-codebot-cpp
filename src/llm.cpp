@@ -7,6 +7,8 @@
 
 #include <curl/curl.h>
 
+std::atomic<bool> g_interrupted{false};
+
 namespace {
 
 struct CurlHandle {
@@ -117,6 +119,44 @@ std::string LlmClient::first_model() {
     if (resp.is_discarded() || !resp.contains("data") || resp["data"].empty())
         throw std::runtime_error("unexpected /models response: " + truncate(body, 300));
     return resp["data"][0].at("id").get<std::string>();
+}
+
+Reply LlmClient::complete(const std::string& model, const json& messages, const json& tools) {
+    json req = {
+        {"model", model}, {"messages", messages}, {"tools", tools}, {"temperature", 0.2}, {"max_tokens", 8192},
+    };
+    std::string payload = req.dump();
+
+    CurlHandle h;
+    std::string body;
+    h.headers = curl_slist_append(h.headers, "Content-Type: application/json");
+    h.headers = curl_slist_append(h.headers, ("Authorization: Bearer " + api_key_).c_str());
+    curl_easy_setopt(h.curl, CURLOPT_URL, (base_url_ + "/chat/completions").c_str());
+    curl_easy_setopt(h.curl, CURLOPT_HTTPHEADER, h.headers);
+    curl_easy_setopt(h.curl, CURLOPT_POSTFIELDS, payload.c_str());
+    curl_easy_setopt(h.curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(payload.size()));
+    curl_easy_setopt(h.curl, CURLOPT_WRITEFUNCTION, append_body);
+    curl_easy_setopt(h.curl, CURLOPT_WRITEDATA, &body);
+
+    CURLcode rc = curl_easy_perform(h.curl);
+    if (rc != CURLE_OK) throw std::runtime_error(curl_easy_strerror(rc));
+    long status = 0;
+    curl_easy_getinfo(h.curl, CURLINFO_RESPONSE_CODE, &status);
+    if (status != 200) throw std::runtime_error("HTTP " + std::to_string(status) + ": " + truncate(body, 1000));
+
+    json resp = json::parse(body, nullptr, false);
+    if (resp.is_discarded() || !resp.contains("choices") || resp["choices"].empty())
+        throw std::runtime_error("unexpected response: " + truncate(body, 300));
+    const json& msg = resp["choices"][0]["message"];
+    Reply reply;
+    if (msg.contains("content") && msg["content"].is_string()) reply.content = msg["content"];
+    if (msg.contains("tool_calls") && msg["tool_calls"].is_array()) {
+        for (const json& tc : msg["tool_calls"]) {
+            const json& fn = tc.at("function");
+            reply.tool_calls.push_back({tc.value("id", ""), fn.value("name", ""), fn.value("arguments", "")});
+        }
+    }
+    return reply;
 }
 
 Reply LlmClient::stream_chat(const std::string& model, const json& messages, const json& tools) {
