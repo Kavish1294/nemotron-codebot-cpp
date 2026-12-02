@@ -43,3 +43,7 @@ add_executable(codebot-api src/api_main.cpp)
 target_include_directories(codebot-api PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(codebot-api PRIVATE codebot_core httplib::httplib Threads::Threads)
 target_compile_options(codebot-api PRIVATE -Wall -Wextra)
+
+add_executable(codebot-bench src/bench_main.cpp)
+target_link_libraries(codebot-bench PRIVATE codebot_core)
+target_compile_options(codebot-bench PRIVATE -Wall -Wextra)

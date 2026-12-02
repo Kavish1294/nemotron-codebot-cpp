@@ -29,7 +29,7 @@ cpp-httplib are downloaded by CMake. Runs on macOS and Linux.
 
 ```bash
 cmake -S . -B build
-cmake --build build -j        # builds ./build/codebot and ./build/codebot-api
+cmake --build build -j        # builds ./build/codebot, codebot-api and codebot-bench
 export VLLM_URL=http://<gpu-host>:8000/v1
 ./build/codebot ~/code/myproject     # project folder; defaults to the current directory
 ```
@@ -108,6 +108,38 @@ bad body, `502` model server unreachable (the turn is rolled back).
 **Security:** an approval runs edits and shell commands on the API host. The server
 binds to `127.0.0.1` by default; set `CODEBOT_API_TOKEN` before exposing it with
 `--host 0.0.0.0`, and put it behind a TLS proxy.
+
+## Benchmark
+
+`./build/codebot-bench` measures the bot against the served model on a fixed suite of six
+small coding tasks in `bench/tasks/`: fix a bug that breaks tests, implement a
+function from its docstring, rename a function across files, add a CLI flag,
+fix a broken config file, and answer a question about the code.
+
+```bash
+export VLLM_URL=http://<gpu-host>:8000/v1
+./build/codebot-bench                          # every task once
+./build/codebot-bench --repeat 3 --out results.json
+./build/codebot-bench fix-median add-cli-flag  # just these tasks
+```
+
+Each task is one user turn in a fresh copy of its project. The bench approves
+every edit and command, then runs the task's hidden `check.py` (it needs
+`python3`); the task passes if the check exits 0. It reports:
+
+| Metric                  | Meaning                                              |
+|-------------------------|------------------------------------------------------|
+| Success rate            | Tasks whose check passed                             |
+| Time per turn           | Wall time from sending the request to the final reply (mean, median, max) |
+| Model calls per turn    | Model requests the bot made to finish a task         |
+| Seconds per model call  | Average latency of one model request                 |
+
+`--out` saves the summary and every run (pass/fail, timings, tool calls, the
+check's output on failure) as JSON. The task suite is the same as the Python version's `bench.py`,
+so the two bots can be compared on the same model. To add a task, create
+`bench/tasks/<name>/` with `repo/`, `task.json` (`{"prompt": "..."}`) and a
+`check.py` that runs in the finished project and can read the bot's reply from
+the file named by `BENCH_REPLY_FILE`.
 
 ## Contributors
 
